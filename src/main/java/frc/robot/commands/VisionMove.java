@@ -1,8 +1,9 @@
 package frc.robot.commands;
 
 import static edu.wpi.first.units.Units.Degrees;
-import static edu.wpi.first.units.Units.DegreesPerSecond;
+import static edu.wpi.first.units.Units.Meter;
 import static edu.wpi.first.units.Units.MetersPerSecond;
+import static edu.wpi.first.units.Units.Radians;
 import static edu.wpi.first.units.Units.RadiansPerSecond;
 import static edu.wpi.first.units.Units.RotationsPerSecond;
 
@@ -10,14 +11,9 @@ import java.util.ArrayList;
 
 import org.littletonrobotics.junction.Logger;
 
-import edu.wpi.first.math.MathUtil;
-import edu.wpi.first.math.VecBuilder;
 import edu.wpi.first.math.estimator.PoseEstimator;
-import edu.wpi.first.math.geometry.Pose2d;
 import edu.wpi.first.math.geometry.Pose3d;
 import edu.wpi.first.math.geometry.Rotation2d;
-import edu.wpi.first.math.geometry.Rotation3d;
-import edu.wpi.first.math.kinematics.Kinematics;
 import edu.wpi.first.units.measure.AngularVelocity;
 import edu.wpi.first.units.measure.LinearVelocity;
 import edu.wpi.first.wpilibj.Joystick;
@@ -36,9 +32,9 @@ public class VisionMove extends Command {
     // private Angle joystickAngle2;
     private Joystick rightJoystick;
     private Joystick leftJoystick;
-    private LinearVelocity VelocityX;
-    private LinearVelocity VelocityZ;
-    private AngularVelocity AngleVelocity;
+    private LinearVelocity velocityX;
+    private LinearVelocity velocityZ;
+    private AngularVelocity angleVelocity;
     private Rotation2d currentAngle;
     private double deadband = 0.1;
     private double VelocityXDeadband;
@@ -50,7 +46,6 @@ public class VisionMove extends Command {
     private double errorX;
     private double setpoint;
     private double kp;
-    private double kpZ;
     private double anglekp;
     private double errorZ;
     private double errorTheta;
@@ -64,17 +59,24 @@ public class VisionMove extends Command {
     private double rollingAverageZ;
     private double rollingAverageX;
     private double rollingAverageTheta;
+    private int rollingAverageCap;
+
+    private int counter;
 
     @SuppressWarnings("rawtypes")
     PoseEstimator poseEstimator;
 
-    public VisionMove(Drive driver, GyroIO gyro, frc.robot.subsystems.Module[] modules, Joystick rightJoystick,
+    public VisionMove(
+            Drive driver, 
+            GyroIO gyro, 
+            frc.robot.subsystems.Module[] modules, 
+            Joystick rightJoystick,
             Joystick leftJoystick) {
         this.driver = driver;
         this.modules = modules;
         this.rightJoystick = rightJoystick;
         this.leftJoystick = leftJoystick;
-        this.gyro = gyro;
+        this.gyro = gyro;   
         rollingAverageArrayZ = new ArrayList<Double>();
         rollingAverageArrayX = new ArrayList<Double>();
         rollingAverageArrayTheta = new ArrayList<Double>();
@@ -85,10 +87,13 @@ public class VisionMove extends Command {
         setpoint = 1.0;
         kp = 0.5;
         anglekp = 0.005;
+        rollingAverageCap = 1;
+        counter = 0;
     }
 
     @Override
     public void execute() {
+        counter++;
 
         Pose3d lemon = LimelightHelpers.toPose3D(LimelightHelpers.getCameraPose_TargetSpace("limelight-one"));
     
@@ -96,80 +101,82 @@ public class VisionMove extends Command {
         tagZ = lemon.getZ();
         theta = Math.atan2(tagX, tagZ);
 
-        rollingAverageArrayZ.add(tagZ);
-        if (rollingAverageArrayZ.size() > 5) {
-            rollingAverageArrayZ.remove(0);
-        } 
-
-        for (int i = 0; i < rollingAverageArrayZ.size(); i++) {
-            if (tagZ == rollingAverageArrayZ.get(rollingAverageArrayZ.size() - 1)) { 
-                
+        if (LimelightHelpers.getRawFiducials("limelight-one").length != 0) {
+            rollingAverageArrayZ.add(tagZ);
+            if (rollingAverageArrayZ.size() > rollingAverageCap) {
+                rollingAverageArrayZ.remove(0);
             }
-            rollingAverageZ = rollingAverageZ + rollingAverageArrayZ.get(i);
+            rollingAverageZ = 0;
+            for (int i = 0; i < rollingAverageArrayZ.size(); i++) {
+                rollingAverageZ = rollingAverageZ + rollingAverageArrayZ.get(i);
+            }
+            rollingAverageZ = rollingAverageZ / rollingAverageArrayZ.size();
+
+
+            rollingAverageArrayX.add(tagX);
+            if (rollingAverageArrayX.size() > rollingAverageCap) {
+                rollingAverageArrayX.remove(0);
+            }
+            rollingAverageX = 0;
+            for (int i = 0; i < rollingAverageArrayX.size(); i++) {
+                rollingAverageX = rollingAverageX + rollingAverageArrayX.get(i);
+            }
+            rollingAverageX = rollingAverageX / rollingAverageArrayX.size();
+
+
+            rollingAverageArrayTheta.add(theta);
+            if (rollingAverageArrayTheta.size() > rollingAverageCap) {
+                rollingAverageArrayTheta.remove(0);
+            }
+            rollingAverageTheta = 0;
+            for (int i = 0; i < rollingAverageArrayTheta.size(); i++) {
+                rollingAverageTheta = rollingAverageTheta + rollingAverageArrayTheta.get(i);
+            }
+            rollingAverageTheta = rollingAverageTheta / rollingAverageArrayTheta.size();
         }
-        rollingAverageZ = rollingAverageZ / rollingAverageArrayZ.size();
-
-        
-        rollingAverageArrayX.add(tagX);
-        if (rollingAverageArrayX.size() > 5) {
-            rollingAverageArrayX.remove(0);
-        } 
-
-        for (int i = 0; i < rollingAverageArrayX.size(); i++) {
-            rollingAverageX = rollingAverageX + rollingAverageArrayX.get(i);
-        }
-        rollingAverageX = rollingAverageX / rollingAverageArrayX.size();
-
-
-        rollingAverageArrayTheta.add(theta);
-        if (rollingAverageArrayTheta.size() > 5) {
-            rollingAverageArrayTheta.remove(0);
-        } 
-
-        for (int i = 0; i < rollingAverageArrayTheta.size(); i++) {
-            rollingAverageTheta = rollingAverageTheta + rollingAverageArrayTheta.get(i);
-        }
-        rollingAverageTheta = rollingAverageTheta / rollingAverageArrayTheta.size();
-
 
         errorX = -rollingAverageX;
         errorZ = setpoint + rollingAverageZ;
-        errorTheta = -rollingAverageTheta;
-        
-        kpZ = kp * (1- (rollingAverageZ * 0.01));
+        errorTheta = rollingAverageTheta;
 
-        VelocityX = MetersPerSecond.of(errorX * kp); 
-        VelocityZ = MetersPerSecond.of(errorZ * kpZ);        
-        AngleVelocity = RadiansPerSecond.of(errorTheta * anglekp);
+        velocityX = MetersPerSecond.of(errorX * kp);
+        velocityZ = MetersPerSecond.of(errorZ * kp);
+        angleVelocity = RadiansPerSecond.of(errorTheta * anglekp);
         currentAngle = (gyro.getYawPosition(driver.gyroInputs));
 
         Logger.recordOutput("limelightcamera", lemon);
         Logger.recordOutput("errorX", errorX);
         Logger.recordOutput("errorZ", errorZ);
         Logger.recordOutput("theta error", errorTheta);
-        Logger.recordOutput("z value", lemon.getZ());
         Logger.recordOutput("camera angle", lemon.getRotation().getAngle());
         Logger.recordOutput("rolling average z", rollingAverageZ);
         Logger.recordOutput("rolling average theta", rollingAverageTheta);
         Logger.recordOutput("rolling average X", rollingAverageX);
         Logger.recordOutput("theta", theta);
 
-        if (LimelightHelpers.getRawFiducials("limelight-one").length == 0) {
+        if (LimelightHelpers.getRawFiducials("limelight-one").length != 0) {
+            Logger.recordOutput("z value", lemon.getZ());
+            counter = 0;
+        }
+
+        if (counter >= 25) {
              driver.setSwerveValues(MetersPerSecond.of(0), MetersPerSecond.of(0), RadiansPerSecond.of(0), currentAngle);
              return;
         }
 
         if (Math.abs(errorX) < 0.05) {
-            driver.setSwerveValues(VelocityZ, MetersPerSecond.of(0), AngleVelocity, currentAngle);
-            return;
+            velocityX = MetersPerSecond.of(0);
         }
 
         if (Math.abs(errorZ) < 0.05) {
-            driver.setSwerveValues(MetersPerSecond.of(0), VelocityX, AngleVelocity, currentAngle);
-            return;
+            velocityZ = MetersPerSecond.of(0);
         }
 
-        driver.setSwerveValues(VelocityZ, VelocityX, AngleVelocity, currentAngle);
+        if (Math.abs(errorTheta) < Radians.convertFrom(15, Degrees)) {
+            angleVelocity = RotationsPerSecond.of(0);
+        }
+
+        driver.setSwerveValues(velocityZ, velocityX, angleVelocity, currentAngle);
 
 
     }
@@ -193,4 +200,4 @@ public class VisionMove extends Command {
     public boolean isFinished() {
         return false;
     }
-}
+}                    
