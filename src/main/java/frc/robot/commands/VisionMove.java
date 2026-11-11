@@ -7,13 +7,23 @@ import static edu.wpi.first.units.Units.Radians;
 import static edu.wpi.first.units.Units.RadiansPerSecond;
 import static edu.wpi.first.units.Units.RotationsPerSecond;
 
+import java.lang.reflect.Array;
 import java.util.ArrayList;
 
 import org.littletonrobotics.junction.Logger;
 
+import edu.wpi.first.apriltag.AprilTagFieldLayout;
+import edu.wpi.first.apriltag.AprilTagFields;
+import edu.wpi.first.math.controller.PIDController;
 import edu.wpi.first.math.estimator.PoseEstimator;
+import edu.wpi.first.math.geometry.Pose2d;
 import edu.wpi.first.math.geometry.Pose3d;
 import edu.wpi.first.math.geometry.Rotation2d;
+import edu.wpi.first.math.geometry.Transform3d;
+import edu.wpi.first.networktables.DoubleArraySubscriber;
+import edu.wpi.first.networktables.DoubleSubscriber;
+import edu.wpi.first.networktables.NetworkTable;
+import edu.wpi.first.networktables.NetworkTableInstance;
 import edu.wpi.first.units.measure.AngularVelocity;
 import edu.wpi.first.units.measure.LinearVelocity;
 import edu.wpi.first.wpilibj.Joystick;
@@ -32,8 +42,9 @@ public class VisionMove extends Command {
     // private Angle joystickAngle2;
     private Joystick rightJoystick;
     private Joystick leftJoystick;
+    private LinearVelocity velocityY;
     private LinearVelocity velocityX;
-    private LinearVelocity velocityZ;
+    private double velocityD;
     private AngularVelocity angleVelocity;
     private Rotation2d currentAngle;
     private double deadband = 0.1;
@@ -52,6 +63,9 @@ public class VisionMove extends Command {
     private double theta;
     private double tagX;
     private double tagZ;
+    private double errorD;
+
+    private PIDController pidControllerTheta;
 
     private ArrayList<Double> rollingAverageArrayZ;
     private ArrayList<Double> rollingAverageArrayX;
@@ -60,6 +74,16 @@ public class VisionMove extends Command {
     private double rollingAverageX;
     private double rollingAverageTheta;
     private int rollingAverageCap;
+
+    private Pose3d botPoseFSpace;
+    private Pose3d targetPosFSpace;
+    private Pose2d posDifferenceTSpace;
+    private Pose2d differenceUV;
+    private double xDifference;
+    private double yDifference;
+    private double differenceVectorLength;
+
+    private Transform3d targetToField;
 
     private int counter;
 
@@ -71,7 +95,8 @@ public class VisionMove extends Command {
             GyroIO gyro, 
             frc.robot.subsystems.Module[] modules, 
             Joystick rightJoystick,
-            Joystick leftJoystick) {
+            Joystick leftJoystick,
+            Pose3d targetPosTSpace) {
         this.driver = driver;
         this.modules = modules;
         this.rightJoystick = rightJoystick;
@@ -80,28 +105,43 @@ public class VisionMove extends Command {
         rollingAverageArrayZ = new ArrayList<Double>();
         rollingAverageArrayX = new ArrayList<Double>();
         rollingAverageArrayTheta = new ArrayList<Double>();
+
+        AprilTagFieldLayout fieldLayout = AprilTagFieldLayout.loadField(AprilTagFields.k2026RebuiltAndymark);
+
+        Pose3d tagPose = fieldLayout.getTagPose(13).get();
+
+        targetToField = new Transform3d(tagPose, new Pose3d());
+
+        targetPosFSpace = targetPosTSpace.transformBy(targetToField);
     }
 
     @Override
     public void initialize() {
         setpoint = 1.0;
         kp = 0.5;
-        anglekp = 0.005;
+        anglekp = 0.01;
         rollingAverageCap = 1;
         counter = 0;
+        pidControllerTheta = new PIDController(anglekp, 0, 0);
+        pidControllerTheta.setTolerance(Radians.convertFrom(2, Degrees));
+        pidControllerTheta.enableContinuousInput(-Math.PI, Math.PI);
+        pidControllerTheta.setSetpoint(0);
     }
 
     @Override
     public void execute() {
         counter++;
 
-        Pose3d lemon = LimelightHelpers.toPose3D(LimelightHelpers.getCameraPose_TargetSpace("limelight-one"));
+        Pose3d camPoseTSpace = LimelightHelpers.toPose3D(LimelightHelpers.getCameraPose_TargetSpace("limelight-one"));
     
-        tagX = lemon.getX();
-        tagZ = lemon.getZ();
+        tagX = camPoseTSpace.getX();
+        tagZ = camPoseTSpace.getZ();
         theta = Math.atan2(tagX, tagZ);
 
         if (LimelightHelpers.getRawFiducials("limelight-one").length != 0) {
+
+            botPoseFSpace = new Pose3d(LimelightHelpers.getBotPose3d);
+
             rollingAverageArrayZ.add(tagZ);
             if (rollingAverageArrayZ.size() > rollingAverageCap) {
                 rollingAverageArrayZ.remove(0);
@@ -133,29 +173,41 @@ public class VisionMove extends Command {
                 rollingAverageTheta = rollingAverageTheta + rollingAverageArrayTheta.get(i);
             }
             rollingAverageTheta = rollingAverageTheta / rollingAverageArrayTheta.size();
+
+            xDifference = targetPosFSpace.getX() - botPoseFSpace.getX();
+            yDifference = targetPosFSpace.getY() - botPoseFSpace.getY();
+            posDifferenceTSpace = new Pose2d(xDifference, yDifference, new Rotation2d(0));
+
+            differenceVectorLength = Math.sqrt(xDifference * xDifference + yDifference * yDifference);
+            differenceUV = new Pose2d(xDifference/differenceVectorLength, yDifference/differenceVectorLength, new Rotation2d(0));
+
+            errorD = differenceVectorLength;
+            errorX = -rollingAverageX;
+            errorZ = setpoint + rollingAverageZ;
+            errorTheta = pidControllerTheta.calculate(theta);
+            
+            velocityD = differenceVectorLength * kp;
+            velocityY = MetersPerSecond.of(velocityD * differenceUV.getY());
+            velocityX = MetersPerSecond.of(velocityD * differenceUV.getX());
+            angleVelocity = RadiansPerSecond.of(errorTheta * anglekp);
+            currentAngle = (gyro.getYawPosition(driver.gyroInputs));
         }
 
-        errorX = -rollingAverageX;
-        errorZ = setpoint + rollingAverageZ;
-        errorTheta = rollingAverageTheta;
-
-        velocityX = MetersPerSecond.of(errorX * kp);
-        velocityZ = MetersPerSecond.of(errorZ * kp);
-        angleVelocity = RadiansPerSecond.of(errorTheta * anglekp);
-        currentAngle = (gyro.getYawPosition(driver.gyroInputs));
-
-        Logger.recordOutput("limelightcamera", lemon);
+        Logger.recordOutput("limelightcamera", camPoseTSpace);
         Logger.recordOutput("errorX", errorX);
         Logger.recordOutput("errorZ", errorZ);
         Logger.recordOutput("theta error", errorTheta);
-        Logger.recordOutput("camera angle", lemon.getRotation().getAngle());
+        Logger.recordOutput("camera angle", camPoseTSpace.getRotation().getAngle());
         Logger.recordOutput("rolling average z", rollingAverageZ);
         Logger.recordOutput("rolling average theta", rollingAverageTheta);
         Logger.recordOutput("rolling average X", rollingAverageX);
         Logger.recordOutput("theta", theta);
+        Logger.recordOutput("robo pose t space", LimelightHelpers.getBotPose_TargetSpace("limelight-one"));
+        Logger.recordOutput("poseTSpace", botPoseFSpace);
+        Logger.recordOutput("pos Differance TSpace", posDifferenceTSpace);
 
         if (LimelightHelpers.getRawFiducials("limelight-one").length != 0) {
-            Logger.recordOutput("z value", lemon.getZ());
+            Logger.recordOutput("z value", camPoseTSpace.getZ());
             counter = 0;
         }
 
@@ -165,20 +217,21 @@ public class VisionMove extends Command {
         }
 
         if (Math.abs(errorX) < 0.05) {
-            velocityX = MetersPerSecond.of(0);
+            velocityY = MetersPerSecond.of(0);
         }
 
         if (Math.abs(errorZ) < 0.05) {
-            velocityZ = MetersPerSecond.of(0);
+            velocityX = MetersPerSecond.of(0);
         }
 
         if (Math.abs(errorTheta) < Radians.convertFrom(15, Degrees)) {
             angleVelocity = RotationsPerSecond.of(0);
         }
 
-        driver.setSwerveValues(velocityZ, velocityX, angleVelocity, currentAngle);
+        
+        driver.setSwerveValues(MetersPerSecond.of(0), MetersPerSecond.of(0), RadiansPerSecond.of(0), currentAngle);
 
-
+        //driver.setSwerveValues(velocityZ, velocityX, angleVelocity, currentAngle);
     }
 
     @Override

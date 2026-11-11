@@ -13,7 +13,9 @@ import org.ironmaple.simulation.drivesims.configs.SwerveModuleSimulationConfig;
 import com.fasterxml.jackson.databind.Module;
 
 import edu.wpi.first.math.geometry.Pose2d;
+import edu.wpi.first.math.geometry.Pose3d;
 import edu.wpi.first.math.geometry.Rotation2d;
+import edu.wpi.first.math.geometry.Rotation3d;
 import edu.wpi.first.math.system.plant.DCMotor;
 import edu.wpi.first.units.measure.Distance;
 import edu.wpi.first.wpilibj.Joystick;
@@ -75,7 +77,7 @@ public class RobotContainer {
     //return new CrabMode(driver); //Crabmode Drive
     //return new Move(driveSim, gyroSim, driveSim.modules, rightJoystick, leftJoystick); //Sim Drive
     //return new Move(driver, gyro, driver.modules, rightJoystick, leftJoystick); //Regular Drive
-    return new VisionMove(driver, gyro, driver.modules, rightJoystick, leftJoystick); //Vision Drive
+    return new VisionMove(driver, gyro, driver.modules, rightJoystick, leftJoystick, new Pose3d(-1,0,0,new Rotation3d())); //Vision Drive
   }
 
   private void configureBindings() {}
