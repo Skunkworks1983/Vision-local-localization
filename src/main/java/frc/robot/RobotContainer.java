@@ -77,7 +77,7 @@ public class RobotContainer {
     //return new CrabMode(driver); //Crabmode Drive
     //return new Move(driveSim, gyroSim, driveSim.modules, rightJoystick, leftJoystick); //Sim Drive
     //return new Move(driver, gyro, driver.modules, rightJoystick, leftJoystick); //Regular Drive
-    return new VisionMove(driver, gyro, driver.modules, rightJoystick, leftJoystick, new Pose3d(-1,0,0,new Rotation3d())); //Vision Drive
+    return new VisionMove(driver, gyro, driver.modules, rightJoystick, leftJoystick, new Pose3d(0.5,0,0,new Rotation3d(0,0,Math.PI))); //Vision Drive
   }
 
   private void configureBindings() {}

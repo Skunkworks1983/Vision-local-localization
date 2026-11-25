@@ -31,17 +31,12 @@ import edu.wpi.first.wpilibj2.command.Command;
 import frc.robot.subsystems.Drive;
 import frc.robot.subsystems.GyroIO;
 import frc.robot.subsystems.LimelightHelpers;
+import edu.wpi.first.units.measure.Angle;
 
 public class VisionMove extends Command {
 
     Drive driver;
     frc.robot.subsystems.Module[] modules;
-    // private double joystickIntensity;
-    // private double joystickIntensity2;
-    // private double joystickAngle;
-    // private Angle joystickAngle2;
-    private Joystick rightJoystick;
-    private Joystick leftJoystick;
     private LinearVelocity velocityY;
     private LinearVelocity velocityX;
     private double velocityD;
@@ -51,7 +46,6 @@ public class VisionMove extends Command {
     private double VelocityXDeadband;
     private double VelocityZDeadband;
     private double Angle;
-    private double X;
     private GyroIO gyro;
 
     private double errorX;
@@ -74,6 +68,7 @@ public class VisionMove extends Command {
     private double rollingAverageX;
     private double rollingAverageTheta;
     private int rollingAverageCap;
+    private double robotTheta;
 
     private Pose3d botPoseFSpace;
     private Pose3d targetPosFSpace;
@@ -99,8 +94,6 @@ public class VisionMove extends Command {
             Pose3d targetPosTSpace) {
         this.driver = driver;
         this.modules = modules;
-        this.rightJoystick = rightJoystick;
-        this.leftJoystick = leftJoystick;
         this.gyro = gyro;   
         rollingAverageArrayZ = new ArrayList<Double>();
         rollingAverageArrayX = new ArrayList<Double>();
@@ -108,20 +101,22 @@ public class VisionMove extends Command {
 
         AprilTagFieldLayout fieldLayout = AprilTagFieldLayout.loadField(AprilTagFields.k2026RebuiltAndymark);
 
-        Pose3d tagPose = fieldLayout.getTagPose(13).get();
+        Pose3d tagPose = fieldLayout.getTagPose(18).get();
 
         targetToField = new Transform3d(tagPose, new Pose3d());
 
         targetPosFSpace = targetPosTSpace.transformBy(targetToField);
+
+        setpoint = targetPosTSpace.getX();
     }
 
     @Override
     public void initialize() {
-        setpoint = 1.0;
-        kp = 0.5;
-        anglekp = 0.01;
+        kp = 1;
+        anglekp = 0.025;
         rollingAverageCap = 1;
         counter = 0;
+        currentAngle = new Rotation2d(Degrees.of(0));
         pidControllerTheta = new PIDController(anglekp, 0, 0);
         pidControllerTheta.setTolerance(Radians.convertFrom(2, Degrees));
         pidControllerTheta.enableContinuousInput(-Math.PI, Math.PI);
@@ -134,77 +129,46 @@ public class VisionMove extends Command {
 
         Pose3d camPoseTSpace = LimelightHelpers.toPose3D(LimelightHelpers.getCameraPose_TargetSpace("limelight-one"));
     
+        robotTheta = camPoseTSpace.getRotation().getY()*-1;
         tagX = camPoseTSpace.getX();
-        tagZ = camPoseTSpace.getZ();
+        tagZ = camPoseTSpace.getZ()*-1;
         theta = Math.atan2(tagX, tagZ);
 
         if (LimelightHelpers.getRawFiducials("limelight-one").length != 0) {
 
-            botPoseFSpace = new Pose3d(LimelightHelpers.getBotPose3d);
+            botPoseFSpace = LimelightHelpers.getBotPose3d_wpiBlue("limelight-one");
 
-            rollingAverageArrayZ.add(tagZ);
-            if (rollingAverageArrayZ.size() > rollingAverageCap) {
-                rollingAverageArrayZ.remove(0);
-            }
-            rollingAverageZ = 0;
-            for (int i = 0; i < rollingAverageArrayZ.size(); i++) {
-                rollingAverageZ = rollingAverageZ + rollingAverageArrayZ.get(i);
-            }
-            rollingAverageZ = rollingAverageZ / rollingAverageArrayZ.size();
-
-
-            rollingAverageArrayX.add(tagX);
-            if (rollingAverageArrayX.size() > rollingAverageCap) {
-                rollingAverageArrayX.remove(0);
-            }
-            rollingAverageX = 0;
-            for (int i = 0; i < rollingAverageArrayX.size(); i++) {
-                rollingAverageX = rollingAverageX + rollingAverageArrayX.get(i);
-            }
-            rollingAverageX = rollingAverageX / rollingAverageArrayX.size();
-
-
-            rollingAverageArrayTheta.add(theta);
-            if (rollingAverageArrayTheta.size() > rollingAverageCap) {
-                rollingAverageArrayTheta.remove(0);
-            }
-            rollingAverageTheta = 0;
-            for (int i = 0; i < rollingAverageArrayTheta.size(); i++) {
-                rollingAverageTheta = rollingAverageTheta + rollingAverageArrayTheta.get(i);
-            }
-            rollingAverageTheta = rollingAverageTheta / rollingAverageArrayTheta.size();
-
-            xDifference = targetPosFSpace.getX() - botPoseFSpace.getX();
-            yDifference = targetPosFSpace.getY() - botPoseFSpace.getY();
+            xDifference = targetPosFSpace.getX() + botPoseFSpace.getX();
+            yDifference = targetPosFSpace.getY() + botPoseFSpace.getY();
             posDifferenceTSpace = new Pose2d(xDifference, yDifference, new Rotation2d(0));
 
             differenceVectorLength = Math.sqrt(xDifference * xDifference + yDifference * yDifference);
             differenceUV = new Pose2d(xDifference/differenceVectorLength, yDifference/differenceVectorLength, new Rotation2d(0));
 
             errorD = differenceVectorLength;
-            errorX = -rollingAverageX;
-            errorZ = setpoint + rollingAverageZ;
-            errorTheta = pidControllerTheta.calculate(theta);
+            errorX = -differenceUV.getX();
+            errorZ = setpoint + differenceUV.getY();
+            errorTheta = theta - robotTheta;
             
             velocityD = differenceVectorLength * kp;
             velocityY = MetersPerSecond.of(velocityD * differenceUV.getY());
             velocityX = MetersPerSecond.of(velocityD * differenceUV.getX());
-            angleVelocity = RadiansPerSecond.of(errorTheta * anglekp);
-            currentAngle = (gyro.getYawPosition(driver.gyroInputs));
+            angleVelocity = RadiansPerSecond.of(pidControllerTheta.calculate(errorTheta)).unaryMinus();
+            currentAngle = gyro.getYawPosition(driver.gyroInputs);
         }
 
         Logger.recordOutput("limelightcamera", camPoseTSpace);
         Logger.recordOutput("errorX", errorX);
         Logger.recordOutput("errorZ", errorZ);
+        Logger.recordOutput("errorD", errorD);
         Logger.recordOutput("theta error", errorTheta);
-        Logger.recordOutput("camera angle", camPoseTSpace.getRotation().getAngle());
-        Logger.recordOutput("rolling average z", rollingAverageZ);
-        Logger.recordOutput("rolling average theta", rollingAverageTheta);
-        Logger.recordOutput("rolling average X", rollingAverageX);
+        Logger.recordOutput("robot theta", robotTheta);
         Logger.recordOutput("theta", theta);
-        Logger.recordOutput("robo pose t space", LimelightHelpers.getBotPose_TargetSpace("limelight-one"));
-        Logger.recordOutput("poseTSpace", botPoseFSpace);
+        Logger.recordOutput("bot pose t space", LimelightHelpers.getBotPose_TargetSpace("limelight-one"));
+        Logger.recordOutput("poseFSpace", botPoseFSpace);
+        Logger.recordOutput("targetPoseFSpace", targetPosFSpace);
         Logger.recordOutput("pos Differance TSpace", posDifferenceTSpace);
+        Logger.recordOutput("difference UV", differenceUV);
 
         if (LimelightHelpers.getRawFiducials("limelight-one").length != 0) {
             Logger.recordOutput("z value", camPoseTSpace.getZ());
@@ -212,8 +176,8 @@ public class VisionMove extends Command {
         }
 
         if (counter >= 25) {
-             driver.setSwerveValues(MetersPerSecond.of(0), MetersPerSecond.of(0), RadiansPerSecond.of(0), currentAngle);
-             return;
+            driver.setSwerveValues(MetersPerSecond.of(0), MetersPerSecond.of(0), RadiansPerSecond.of(0), currentAngle);
+            return;
         }
 
         if (Math.abs(errorX) < 0.05) {
@@ -224,14 +188,14 @@ public class VisionMove extends Command {
             velocityX = MetersPerSecond.of(0);
         }
 
-        if (Math.abs(errorTheta) < Radians.convertFrom(15, Degrees)) {
+        if (Math.abs(errorTheta) < Radians.convertFrom(5, Degrees)) {
             angleVelocity = RotationsPerSecond.of(0);
         }
 
         
-        driver.setSwerveValues(MetersPerSecond.of(0), MetersPerSecond.of(0), RadiansPerSecond.of(0), currentAngle);
+        //driver.setSwerveValues(MetersPerSecond.of(0), MetersPerSecond.of(0), RadiansPerSecond.of(0), currentAngle);
 
-        //driver.setSwerveValues(velocityZ, velocityX, angleVelocity, currentAngle);
+        driver.setSwerveValues(velocityX, velocityY, angleVelocity, currentAngle);
     }
 
     @Override
