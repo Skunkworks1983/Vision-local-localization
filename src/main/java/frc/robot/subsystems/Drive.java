@@ -57,6 +57,8 @@ public class Drive extends SubsystemBase{
         ChassisSpeeds chassis = ChassisSpeeds.fromFieldRelativeSpeeds(VelocityX, VelocityY, AngleVelocity, currentAngle);
         SwerveModuleState[] ModuleStates = kinematics.toSwerveModuleStates(chassis);
 
+        Logger.recordOutput("Drive/ChassisSpeeds",chassis);
+
         ModuleStates[0].optimize(modules[0].getAngle());
         ModuleStates[1].optimize(modules[1].getAngle());
         ModuleStates[2].optimize(modules[2].getAngle());

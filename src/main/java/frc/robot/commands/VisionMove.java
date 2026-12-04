@@ -1,14 +1,12 @@
 package frc.robot.commands;
 
 import static edu.wpi.first.units.Units.Degrees;
-import static edu.wpi.first.units.Units.Meter;
 import static edu.wpi.first.units.Units.MetersPerSecond;
 import static edu.wpi.first.units.Units.Radians;
 import static edu.wpi.first.units.Units.RadiansPerSecond;
 import static edu.wpi.first.units.Units.RotationsPerSecond;
 
-import java.lang.reflect.Array;
-import java.util.ArrayList;
+import java.util.Arrays;
 
 import org.littletonrobotics.junction.Logger;
 
@@ -20,10 +18,6 @@ import edu.wpi.first.math.geometry.Pose2d;
 import edu.wpi.first.math.geometry.Pose3d;
 import edu.wpi.first.math.geometry.Rotation2d;
 import edu.wpi.first.math.geometry.Transform3d;
-import edu.wpi.first.networktables.DoubleArraySubscriber;
-import edu.wpi.first.networktables.DoubleSubscriber;
-import edu.wpi.first.networktables.NetworkTable;
-import edu.wpi.first.networktables.NetworkTableInstance;
 import edu.wpi.first.units.measure.AngularVelocity;
 import edu.wpi.first.units.measure.LinearVelocity;
 import edu.wpi.first.wpilibj.Joystick;
@@ -31,7 +25,6 @@ import edu.wpi.first.wpilibj2.command.Command;
 import frc.robot.subsystems.Drive;
 import frc.robot.subsystems.GyroIO;
 import frc.robot.subsystems.LimelightHelpers;
-import edu.wpi.first.units.measure.Angle;
 
 public class VisionMove extends Command {
 
@@ -42,14 +35,9 @@ public class VisionMove extends Command {
     private double velocityD;
     private AngularVelocity angleVelocity;
     private Rotation2d currentAngle;
-    private double deadband = 0.1;
-    private double VelocityXDeadband;
-    private double VelocityZDeadband;
-    private double Angle;
     private GyroIO gyro;
 
     private double errorX;
-    private double setpoint;
     private double kp;
     private double anglekp;
     private double errorZ;
@@ -61,15 +49,7 @@ public class VisionMove extends Command {
 
     private PIDController pidControllerTheta;
 
-    private ArrayList<Double> rollingAverageArrayZ;
-    private ArrayList<Double> rollingAverageArrayX;
-    private ArrayList<Double> rollingAverageArrayTheta;
-    private double rollingAverageZ;
-    private double rollingAverageX;
-    private double rollingAverageTheta;
-    private int rollingAverageCap;
     private double robotTheta;
-
     private Pose3d botPoseFSpace;
     private Pose3d targetPosFSpace;
     private Pose2d posDifferenceTSpace;
@@ -78,7 +58,7 @@ public class VisionMove extends Command {
     private double yDifference;
     private double differenceVectorLength;
 
-    private Transform3d targetToField;
+    private int targetTag;
 
     private int counter;
 
@@ -91,30 +71,25 @@ public class VisionMove extends Command {
             frc.robot.subsystems.Module[] modules, 
             Joystick rightJoystick,
             Joystick leftJoystick,
-            Pose3d targetPosTSpace) {
+            Transform3d targetPosTSpace,
+            int targetTag) {
         this.driver = driver;
         this.modules = modules;
         this.gyro = gyro;   
-        rollingAverageArrayZ = new ArrayList<Double>();
-        rollingAverageArrayX = new ArrayList<Double>();
-        rollingAverageArrayTheta = new ArrayList<Double>();
+        this.targetTag = targetTag;
 
         AprilTagFieldLayout fieldLayout = AprilTagFieldLayout.loadField(AprilTagFields.k2026RebuiltAndymark);
 
-        Pose3d tagPose = fieldLayout.getTagPose(18).get();
+        Pose3d tagPose = fieldLayout.getTagPose(targetTag).get();
 
-        targetToField = new Transform3d(tagPose, new Pose3d());
+        targetPosFSpace = tagPose.transformBy(targetPosTSpace);
 
-        targetPosFSpace = targetPosTSpace.transformBy(targetToField);
-
-        setpoint = targetPosTSpace.getX();
     }
 
     @Override
     public void initialize() {
-        kp = 1;
-        anglekp = 0.025;
-        rollingAverageCap = 1;
+        kp = 1.5;
+        anglekp = 0.25;
         counter = 0;
         currentAngle = new Rotation2d(Degrees.of(0));
         pidControllerTheta = new PIDController(anglekp, 0, 0);
@@ -127,6 +102,7 @@ public class VisionMove extends Command {
     public void execute() {
         counter++;
 
+
         Pose3d camPoseTSpace = LimelightHelpers.toPose3D(LimelightHelpers.getCameraPose_TargetSpace("limelight-one"));
     
         robotTheta = camPoseTSpace.getRotation().getY()*-1;
@@ -134,12 +110,14 @@ public class VisionMove extends Command {
         tagZ = camPoseTSpace.getZ()*-1;
         theta = Math.atan2(tagX, tagZ);
 
-        if (LimelightHelpers.getRawFiducials("limelight-one").length != 0) {
+        LimelightHelpers.RawFiducial[] fiducials = LimelightHelpers.getRawFiducials("limelight-one");
+
+        if (Arrays.stream(fiducials).anyMatch(fiducial -> fiducial.id == targetTag)) {
 
             botPoseFSpace = LimelightHelpers.getBotPose3d_wpiBlue("limelight-one");
 
-            xDifference = targetPosFSpace.getX() + botPoseFSpace.getX();
-            yDifference = targetPosFSpace.getY() + botPoseFSpace.getY();
+            xDifference = targetPosFSpace.getX() - botPoseFSpace.getX();
+            yDifference = targetPosFSpace.getY() -  botPoseFSpace.getY();
             posDifferenceTSpace = new Pose2d(xDifference, yDifference, new Rotation2d(0));
 
             differenceVectorLength = Math.sqrt(xDifference * xDifference + yDifference * yDifference);
@@ -147,7 +125,7 @@ public class VisionMove extends Command {
 
             errorD = differenceVectorLength;
             errorX = -differenceUV.getX();
-            errorZ = setpoint + differenceUV.getY();
+            errorZ = differenceUV.getY();
             errorTheta = theta - robotTheta;
             
             velocityD = differenceVectorLength * kp;
@@ -169,8 +147,9 @@ public class VisionMove extends Command {
         Logger.recordOutput("targetPoseFSpace", targetPosFSpace);
         Logger.recordOutput("pos Differance TSpace", posDifferenceTSpace);
         Logger.recordOutput("difference UV", differenceUV);
+        Logger.recordOutput("time since last tag", counter);
 
-        if (LimelightHelpers.getRawFiducials("limelight-one").length != 0) {
+        if (Arrays.stream(fiducials).anyMatch(fiducial -> fiducial.id == targetTag)) {
             Logger.recordOutput("z value", camPoseTSpace.getZ());
             counter = 0;
         }
