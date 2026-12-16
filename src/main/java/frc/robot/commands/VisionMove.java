@@ -7,6 +7,7 @@ import static edu.wpi.first.units.Units.RadiansPerSecond;
 import static edu.wpi.first.units.Units.RotationsPerSecond;
 
 import java.util.Arrays;
+import java.util.function.DoubleSupplier;
 
 import org.littletonrobotics.junction.Logger;
 
@@ -18,13 +19,17 @@ import edu.wpi.first.math.geometry.Pose2d;
 import edu.wpi.first.math.geometry.Pose3d;
 import edu.wpi.first.math.geometry.Rotation2d;
 import edu.wpi.first.math.geometry.Transform3d;
+import edu.wpi.first.math.trajectory.TrapezoidProfile;
 import edu.wpi.first.units.measure.AngularVelocity;
 import edu.wpi.first.units.measure.LinearVelocity;
 import edu.wpi.first.wpilibj.Joystick;
+import edu.wpi.first.wpilibj.Timer;
 import edu.wpi.first.wpilibj2.command.Command;
+import frc.robot.Constants;
 import frc.robot.subsystems.Drive;
 import frc.robot.subsystems.GyroIO;
 import frc.robot.subsystems.LimelightHelpers;
+import frc.robot.subsystems.Constants.VisionDriveConstants;
 
 public class VisionMove extends Command {
 
@@ -38,8 +43,6 @@ public class VisionMove extends Command {
     private GyroIO gyro;
 
     private double errorX;
-    private double kp;
-    private double anglekp;
     private double errorZ;
     private double errorTheta;
     private double theta;
@@ -47,7 +50,15 @@ public class VisionMove extends Command {
     private double tagZ;
     private double errorD;
 
+    private TrapezoidProfile profile;
+    private TrapezoidProfile.State targetState;
+    private TrapezoidProfile.State setPoint;
+    private TrapezoidProfile.State currentState;
+    private TrapezoidProfile.Constraints constraints;
+    private Timer timer;
+
     private PIDController pidControllerTheta;
+    private PIDController pidControllerTranslation;
 
     private double robotTheta;
     private Pose3d botPoseFSpace;
@@ -57,6 +68,10 @@ public class VisionMove extends Command {
     private double xDifference;
     private double yDifference;
     private double differenceVectorLength;
+
+    private DoubleSupplier joyX;
+    private DoubleSupplier joyY;
+    private DoubleSupplier joyTheta;
 
     private int targetTag;
 
@@ -69,14 +84,21 @@ public class VisionMove extends Command {
             Drive driver, 
             GyroIO gyro, 
             frc.robot.subsystems.Module[] modules, 
-            Joystick rightJoystick,
-            Joystick leftJoystick,
             Transform3d targetPosTSpace,
-            int targetTag) {
+            int targetTag,
+            DoubleSupplier joyX,
+            DoubleSupplier joyY,
+            DoubleSupplier joyTheta) {
+
         this.driver = driver;
         this.modules = modules;
         this.gyro = gyro;   
         this.targetTag = targetTag;
+        this.joyX = joyX;
+        this.joyY = joyY;
+        this.joyTheta = joyTheta;
+
+        timer = new Timer();
 
         AprilTagFieldLayout fieldLayout = AprilTagFieldLayout.loadField(AprilTagFields.k2026RebuiltAndymark);
 
@@ -84,15 +106,31 @@ public class VisionMove extends Command {
 
         targetPosFSpace = tagPose.transformBy(targetPosTSpace);
 
+        profile = new TrapezoidProfile(new TrapezoidProfile.Constraints(
+                VisionDriveConstants.maxVelocity,
+                VisionDriveConstants.maxAcceleration));
+
+        setPoint = new TrapezoidProfile.State(0,0);
+        constraints = new TrapezoidProfile.Constraints(VisionDriveConstants.maxVelocity, VisionDriveConstants.maxAcceleration);
     }
 
     @Override
     public void initialize() {
-        kp = 1.5;
-        anglekp = 0.25;
+        currentState = new TrapezoidProfile.State(0.0,0.0);
+
         counter = 0;
         currentAngle = new Rotation2d(Degrees.of(0));
-        pidControllerTheta = new PIDController(anglekp, 0, 0);
+
+        pidControllerTranslation = new PIDController(
+            VisionDriveConstants.translationKP, 
+            VisionDriveConstants.translationKI, 
+            VisionDriveConstants.translationKD);
+        pidControllerTranslation.setSetpoint(0);
+
+        pidControllerTheta = new PIDController(
+            VisionDriveConstants.rotationKP, 
+            VisionDriveConstants.rotationKI,
+            VisionDriveConstants.rotationKD);
         pidControllerTheta.setTolerance(Radians.convertFrom(2, Degrees));
         pidControllerTheta.enableContinuousInput(-Math.PI, Math.PI);
         pidControllerTheta.setSetpoint(0);
@@ -102,6 +140,7 @@ public class VisionMove extends Command {
     public void execute() {
         counter++;
 
+        LimelightHelpers.SetRobotOrientation("limelight-one", gyro.getYawPosition(driver.gyroInputs).getDegrees(), 0, 0, 0, 0, 0);
 
         Pose3d camPoseTSpace = LimelightHelpers.toPose3D(LimelightHelpers.getCameraPose_TargetSpace("limelight-one"));
     
@@ -113,8 +152,11 @@ public class VisionMove extends Command {
         LimelightHelpers.RawFiducial[] fiducials = LimelightHelpers.getRawFiducials("limelight-one");
 
         if (Arrays.stream(fiducials).anyMatch(fiducial -> fiducial.id == targetTag)) {
+            timer.start();
 
-            botPoseFSpace = LimelightHelpers.getBotPose3d_wpiBlue("limelight-one");
+            Pose2d poseEstimatPose2d = LimelightHelpers.getBotPoseEstimate_wpiBlue_MegaTag2("limelight-one").pose;
+
+            botPoseFSpace = new Pose3d(poseEstimatPose2d);
 
             xDifference = targetPosFSpace.getX() - botPoseFSpace.getX();
             yDifference = targetPosFSpace.getY() -  botPoseFSpace.getY();
@@ -128,7 +170,10 @@ public class VisionMove extends Command {
             errorZ = differenceUV.getY();
             errorTheta = theta - robotTheta;
             
-            velocityD = differenceVectorLength * kp;
+            targetState = new TrapezoidProfile.State(0.0, 0);
+            currentState = new TrapezoidProfile.State(errorD, 0.0);
+            
+            velocityD = pidControllerTranslation.calculate(profile.calculate(timer.get(), targetState, setPoint).velocity);
             velocityY = MetersPerSecond.of(velocityD * differenceUV.getY());
             velocityX = MetersPerSecond.of(velocityD * differenceUV.getX());
             angleVelocity = RadiansPerSecond.of(pidControllerTheta.calculate(errorTheta)).unaryMinus();
@@ -141,6 +186,7 @@ public class VisionMove extends Command {
         Logger.recordOutput("errorD", errorD);
         Logger.recordOutput("theta error", errorTheta);
         Logger.recordOutput("robot theta", robotTheta);
+        Logger.recordOutput("velocity D", velocityD);
         Logger.recordOutput("theta", theta);
         Logger.recordOutput("bot pose t space", LimelightHelpers.getBotPose_TargetSpace("limelight-one"));
         Logger.recordOutput("poseFSpace", botPoseFSpace);
@@ -155,30 +201,38 @@ public class VisionMove extends Command {
         }
 
         if (counter >= 25) {
-            driver.setSwerveValues(MetersPerSecond.of(0), MetersPerSecond.of(0), RadiansPerSecond.of(0), currentAngle);
+            driver.setSwerveValues(
+                MetersPerSecond.of(joyX.getAsDouble()), 
+                MetersPerSecond.of(joyY.getAsDouble()), 
+                RadiansPerSecond.of(joyTheta.getAsDouble()), 
+                currentAngle);
+            timer.stop();
+            timer.reset();
             return;
         }
 
         if (Math.abs(errorX) < 0.05) {
-            velocityY = MetersPerSecond.of(0);
-        }
-
-        if (Math.abs(errorZ) < 0.05) {
             velocityX = MetersPerSecond.of(0);
         }
 
-        if (Math.abs(errorTheta) < Radians.convertFrom(5, Degrees)) {
+        if (Math.abs(errorZ) < 0.05) {
+            velocityY = MetersPerSecond.of(0);
+        }
+
+        if (Math.abs(errorTheta) < Radians.convertFrom(1, Degrees)) {
             angleVelocity = RotationsPerSecond.of(0);
         }
 
         
         //driver.setSwerveValues(MetersPerSecond.of(0), MetersPerSecond.of(0), RadiansPerSecond.of(0), currentAngle);
 
+
         driver.setSwerveValues(velocityX, velocityY, angleVelocity, currentAngle);
     }
 
     @Override
     public void end(boolean interrupted) {
+        
         modules[0].setSpeedDrive(RotationsPerSecond.of(0));
         modules[0].setTurnPosition(Degrees.of(0));
 
